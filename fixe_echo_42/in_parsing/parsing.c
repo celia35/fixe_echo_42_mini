@@ -1,0 +1,197 @@
+#include "minishell.h"
+
+void	free_token_list(t_token *token)
+{
+	t_token	*tmp;
+
+	while (token)
+	{
+		tmp = token->next;
+		free_token(token);
+		token = tmp;
+	}
+}
+
+void	free_token(t_token *token)
+{
+	free(token->str);
+	free(token);
+}
+
+void	ft_printlist(t_token *token)
+{
+	while (token)
+	{
+		ft_printf("%d ", token->type);
+		if (token->str)
+			ft_printf("%s ", token->str);
+		if (token->next)
+			ft_printf("-> ");
+		else
+			ft_printf("\n");
+		token = token->next;
+	}
+}
+
+void	restore_operators(char *str)
+{
+	int	i;
+	
+	i = 0;
+	while (str && str[i])
+	{
+		if (str[i] < 0)
+			str[i] *= -1;
+		i++;
+	}
+}
+
+int is_only_spaces(char *str)
+{
+	int	i;
+
+	i = 0;
+	if (!str || str[0] == '\0')
+		return (0);
+	while (str[i])
+	{
+		if (str[i] != ' ')
+			return (0);
+		i++;
+	}
+	return (1);
+}
+
+
+static void	remove_spaces(t_token **head)
+{
+	t_token	*first;
+	t_token	*tmp;
+
+	first = *head;
+
+	if (!head || !*head)
+		return ;
+	while (first && first->next)
+	{
+		tmp = first->next;
+		if (first->type == TMP_SPACE)
+			*head = tmp;
+		else if (tmp->type == TMP_SPACE)
+			first->next = tmp->next;
+		first = first->next;
+	}
+}
+	
+static void	remove_empty_token(t_token **head, t_rb_list *rb)
+{
+	t_token	*first;
+	t_token	*tmp;
+
+	first = *head;
+
+	if (!head || !*head)
+		return ;
+	while (first && first->next)
+	{
+		tmp = first->next;
+		if (first->type == ARG && tmp->type == ARG)
+		{
+			first->str = rb_strfreejoin(first->str, tmp->str, rb);
+			first->next = tmp->next;
+			continue ;
+		}
+		first = first->next;
+	}
+}
+
+static void	find_commands(t_token **head)
+{
+	t_token	*first;
+	int		expected;
+
+	first = *head;
+
+	if (!head || !*head)
+		return ;
+	expected = 1;
+	while (first)
+	{
+		if (first->type == ARG && expected)
+		{
+			first->type = CMD;
+			expected = 0;
+		}
+		else if (first->type == PIPE)
+			expected = 1;
+		else if (first->type >= HEREDOC)
+		{
+			first = first->next;
+			expected = 1;
+			// if (first->next)
+		}
+		first = first->next;
+	}
+}
+
+void	parsing(char *str, t_mini *mini)
+{
+	t_token	*first;
+	pid_t	pid;
+	int sig;
+
+	if (!pars_quotes(str))
+		return ;
+	if (!pars_pipe(str))
+		return ;
+	if (!pars_redir(str))
+		return ;
+	if (!pars_ampersand(str))
+		return ;
+	str = pars_expand(str, mini);
+	//printf("After expansion: %s\n", str);
+	restore_operators(str);
+	// str = remove_quotes(str, mini);
+	first = tokenize (str, mini);
+	// ft_printlist(first);
+	remove_empty_token(&first, mini->rb);
+	remove_spaces(&first);
+	find_commands(&first);
+	// ft_printlist(first);
+	mini->first = first;
+	if (!first)
+		return ;
+	if (has_pipe(first))
+	{
+		execute_pipeline(mini);
+		return ;
+	}
+	else if (is_builtins(first))
+	{
+		mini->exit_status = builtin_with_redir(first, mini);
+		// builtin_with_redir(first, mini);
+		return ;
+	}
+	pid = fork();
+	if (pid == 0)
+	{
+		setup_child_signals();
+		handle_redirections(first, -1);
+		ft_commands(mini);
+		exit(EXIT_FAILURE);
+	}
+	else if (pid > 0)
+	{
+		g_in_cmd = 1;
+		waitpid(pid, &mini->exit_status, 0);
+		g_in_cmd = 0;
+		if (WIFSIGNALED(mini->exit_status))
+		{
+			sig = WTERMSIG(mini->exit_status);
+			if (sig == SIGINT)
+				write(1, "\n", 1);
+			else if (sig == SIGQUIT)
+				write (1, "Quit (core dumped)\n", 20);
+		}
+	}
+}
